@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tom Hird</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@700&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #fff; font-family: 'Space Mono', monospace; height: 100vh; overflow: hidden; }
+  #canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; cursor: pointer; }
+  #tagline {
+    position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%);
+    z-index: 10; font-size: 0.55rem; letter-spacing: 0.3em;
+    color: rgba(0,0,0,0.3); text-transform: uppercase; white-space: nowrap;
+    font-family: 'Space Mono', monospace;
+  }
+  #status {
+    position: fixed; bottom: 1.5rem; right: 2rem;
+    z-index: 10; font-size: 0.55rem; letter-spacing: 0.2em;
+    color: rgba(0,0,0,0.3); text-transform: uppercase;
+    font-family: 'Space Mono', monospace;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="tagline">Software Engineer · San Diego</div>
+<div id="status">Generating...</div>
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+
+const CELL = 16;
+const MARGIN = 1;
+
+const T_WALL         = 1;
+const T_PASSAGE      = 0;
+const T_FRONTIER     = 2;
+const T_BLOCK        = 3; // impassable solid (outer border of name/buttons)
+const T_NAME_PASSAGE = 4; // open space inside name block — maze must not touch
+
+const C_BG       = '#ffffff';
+const C_WALL     = '#000000';
+const C_FRONTIER = '#cccccc';
+const C_PATH     = '#2ecc71';
+const C_START    = '#c0392b';
+const C_END      = '#2ecc71';
+const C_CURSOR   = '#c0392b'; // bright red cursor
+
+const BTN_W = 9;
+const BTN_H = 3;
+const BTN_GAP = 4;
+const BLK_W = 50;
+const BLK_H = 9;
+
+const FONT_W = 5;
+const FONT_H = 7;
+const FONT_GAP = 1;
+const FONT = {
+  'T': ['#####','  #  ','  #  ','  #  ','  #  ','  #  ','  #  '],
+  'O': [' ### ','#   #','#   #','#   #','#   #','#   #',' ### '],
+  'M': ['#   #','## ##','# # #','#   #','#   #','#   #','#   #'],
+  ' ': ['     ','     ','     ','     ','     ','     ','     '],
+  'H': ['#   #','#   #','#   #','#####','#   #','#   #','#   #'],
+  'I': ['#####','  #  ','  #  ','  #  ','  #  ','  #  ','#####'],
+  'R': ['#### ','#   #','#   #','#### ','# #  ','#  # ','#   #'],
+  'D': ['#### ','#   #','#   #','#   #','#   #','#   #','#### '],
+};
+const NAME = 'TOM HIRD';
+
+let cols, rows, grid, W, H;
+let blkR1, blkC1, blkR2, blkC2;
+let btn1R1, btn1C1, btn1R2, btn1C2;
+let btn2R1, btn2C1, btn2R2, btn2C2;
+let mazeR1, mazeC1, mazeR2, mazeC2;
+let startCell, endCell, distMap;
+let animFrame = null;
+let phase = 'idle';
+let cursorCell = null; // currently active BFS cell
+
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  cols = Math.floor(W / CELL);
+  rows = Math.floor(H / CELL);
+  mazeC1 = MARGIN; mazeR1 = MARGIN;
+  mazeC2 = cols - MARGIN - 1;
+  mazeR2 = rows - MARGIN - 1;
+  if (mazeC1 % 2 === 0) mazeC1++;
+  if (mazeR1 % 2 === 0) mazeR1++;
+  if (mazeC2 % 2 === 0) mazeC2--;
+  if (mazeR2 % 2 === 0) mazeR2--;
+  init();
+}
+
+function init() {
+  cancelAnimationFrame(animFrame);
+  phase = 'generating';
+  statusEl.textContent = 'Generating...';
+  startCell = null; endCell = null; distMap = null; cursorCell = null;
+
+  grid = Array.from({length: rows}, () => new Array(cols).fill(T_WALL));
+
+  // Name block
+  blkR1 = Math.floor((rows - BLK_H) / 2);
+  blkC1 = Math.floor((cols - BLK_W) / 2);
+  blkR2 = blkR1 + BLK_H - 1;
+  blkC2 = blkC1 + BLK_W - 1;
+  stampBlock(blkR1, blkC1, blkR2, blkC2);
+  stampName(blkR1, blkC1);
+
+  // Button blocks
+  const btnRowCenter = blkR2 + Math.floor((mazeR2 - blkR2) * 0.45);
+  const btnR1 = Math.floor(btnRowCenter - BTN_H / 2);
+  const btnR2 = btnR1 + BTN_H - 1;
+  const totalBtnW = BTN_W * 2 + BTN_GAP;
+  const btnC1start = Math.floor((cols - totalBtnW) / 2);
+  btn1R1 = btnR1; btn1C1 = btnC1start;
+  btn1R2 = btnR2; btn1C2 = btnC1start + BTN_W - 1;
+  btn2R1 = btnR1; btn2C1 = btnC1start + BTN_W + BTN_GAP;
+  btn2R2 = btnR2; btn2C2 = btn2C1 + BTN_W - 1;
+  stampBlock(btn1R1, btn1C1, btn1R2, btn1C2);
+  stampBlock(btn2R1, btn2C1, btn2R2, btn2C2);
+
+  generateMaze();
+}
+
+function stampBlock(r1, c1, r2, c2) {
+  for (let r = r1; r <= r2; r++)
+    for (let c = c1; c <= c2; c++)
+      if (r >= 0 && r < rows && c >= 0 && c < cols)
+        grid[r][c] = T_BLOCK;
+}
+
+function stampName(r1, c1) {
+  // Fill interior as black passage first
+  for (let r = r1 + 1; r <= r1 + BLK_H - 2; r++)
+    for (let c = c1 + 1; c <= c1 + BLK_W - 2; c++)
+      if (r >= 0 && r < rows && c >= 0 && c < cols)
+        grid[r][c] = T_NAME_PASSAGE;
+
+  // Stamp letters — 1 border + 1 padding row/col
+  let lc = c1 + 1;
+  for (let li = 0; li < NAME.length; li++) {
+    const def = FONT[NAME[li]] || FONT[' '];
+    for (let lr = 0; lr < FONT_H; lr++) {
+      for (let lx = 0; lx < FONT_W; lx++) {
+        const gr = r1 + 1 + lr;
+        const gc = lc + lx;
+        if (gr >= 0 && gr < rows && gc >= 0 && gc < cols)
+          if (def[lr][lx] === '#') grid[gr][gc] = T_BLOCK;
+      }
+    }
+    lc += FONT_W + FONT_GAP;
+  }
+}
+
+function inAnyBlock(r, c) { return inBlock(r,c) || inBtn1(r,c) || inBtn2(r,c); }
+function inBlock(r, c)  { return r>=blkR1&&r<=blkR2&&c>=blkC1&&c<=blkC2; }
+function inBtn1(r, c)   { return r>=btn1R1&&r<=btn1R2&&c>=btn1C1&&c<=btn1C2; }
+function inBtn2(r, c)   { return r>=btn2R1&&r<=btn2R2&&c>=btn2C1&&c<=btn2C2; }
+function inMazeArea(r, c) { return r>=mazeR1&&r<=mazeR2&&c>=mazeC1&&c<=mazeC2; }
+function isOuterWall(r,c,r1,c1,r2,c2) { return r===r1||r===r2||c===c1||c===c2; }
+
+function generateMaze() {
+  const frontier = [];
+  const visited = new Set();
+  let sr = mazeR1, sc = mazeC1;
+  while (inAnyBlock(sr, sc) || grid[sr][sc] === T_NAME_PASSAGE) sc += 2;
+  grid[sr][sc] = T_PASSAGE;
+  visited.add(`${sr},${sc}`);
+  addFrontier(sr, sc, frontier, visited);
+
+  function step() {
+    for (let b = 0; b < 20; b++) {
+      if (frontier.length === 0) {
+        startCell = findNearestPassage(mazeR1, mazeC1);
+        endCell   = findNearestPassage(mazeR2, mazeC2);
+        distMap   = buildDistMap(startCell);
+        phase = 'idle';
+        statusEl.textContent = 'Ready';
+        cursorCell = null;
+        drawFull();
+        return;
+      }
+      const idx = Math.floor(Math.random() * frontier.length);
+      const [fr, fc] = frontier.splice(idx, 1)[0];
+      if (grid[fr][fc] !== T_FRONTIER) continue;
+      const nbrs = getVisitedNeighbors(fr, fc, visited);
+      if (nbrs.length > 0) {
+        const [nr, nc] = nbrs[Math.floor(Math.random() * nbrs.length)];
+        const wr = (fr+nr)>>1, wc = (fc+nc)>>1;
+        if (!inAnyBlock(wr, wc) && grid[wr][wc] !== T_NAME_PASSAGE)
+          grid[wr][wc] = T_PASSAGE;
+        grid[fr][fc] = T_PASSAGE;
+        visited.add(`${fr},${fc}`);
+        addFrontier(fr, fc, frontier, visited);
+      } else {
+        grid[fr][fc] = T_WALL;
+      }
+    }
+    drawFull();
+    animFrame = requestAnimationFrame(step);
+  }
+  animFrame = requestAnimationFrame(step);
+}
+
+function addFrontier(r, c, frontier, visited) {
+  for (const [dr, dc] of [[-2,0],[2,0],[0,-2],[0,2]]) {
+    const nr = r+dr, nc = c+dc;
+    if (inMazeArea(nr, nc) && !visited.has(`${nr},${nc}`)
+      && !inAnyBlock(nr, nc) && grid[nr][nc] === T_WALL) {
+      grid[nr][nc] = T_FRONTIER;
+      frontier.push([nr, nc]);
+    }
+  }
+}
+
+function getVisitedNeighbors(r, c, visited) {
+  const result = [];
+  for (const [dr, dc] of [[-2,0],[2,0],[0,-2],[0,2]]) {
+    const nr = r+dr, nc = c+dc;
+    if (visited.has(`${nr},${nc}`) && !inAnyBlock(nr, nc)) result.push([nr, nc]);
+  }
+  return result;
+}
+
+function findNearestPassage(targetR, targetC) {
+  let best = null, bestDist = Infinity;
+  for (let r = mazeR1; r <= mazeR2; r++)
+    for (let c = mazeC1; c <= mazeC2; c++)
+      if (grid[r][c] === T_PASSAGE) {
+        const d = Math.abs(r-targetR) + Math.abs(c-targetC);
+        if (d < bestDist) { bestDist = d; best = [r,c]; }
+      }
+  return best || [mazeR1, mazeC1];
+}
+
+function buildDistMap(start) {
+  const dist = {};
+  const queue = [start];
+  dist[`${start[0]},${start[1]}`] = 0;
+  let maxDist = 0;
+  while (queue.length > 0) {
+    const [r, c] = queue.shift();
+    const d = dist[`${r},${c}`];
+    for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1]]) {
+      const nr = r+dr, nc = c+dc, key = `${nr},${nc}`;
+      if (nr>=0&&nr<rows&&nc>=0&&nc<cols&&grid[nr][nc]===T_PASSAGE&&!(key in dist)) {
+        dist[key] = d+1;
+        if (d+1 > maxDist) maxDist = d+1;
+        queue.push([nr,nc]);
+      }
+    }
+  }
+  return { dist, maxDist };
+}
+
+function heatmapColor(r, c) {
+  if (!distMap) return '#ffb3c1';
+  const d = distMap.dist[`${r},${c}`];
+  if (d === undefined) return '#ffb3c1';
+  const t = d / distMap.maxDist;
+  const r1=244,g1=143,b1=177, r2=255,g2=224,b2=230;
+  return `rgb(${Math.round(r1+(r2-r1)*t)},${Math.round(g1+(g2-g1)*t)},${Math.round(b1+(b2-b1)*t)})`;
+}
+
+function solve() {
+  if (phase !== 'idle') return;
+  phase = 'solving';
+  statusEl.textContent = 'Solving...';
+
+  const [sr, sc] = startCell;
+  const [er, ec] = endCell;
+  const endKey = `${er},${ec}`;
+
+  const visited = new Map();
+  visited.set(`${sr},${sc}`, null);
+  const queue = [[sr,sc]];
+  const exploredOrder = [];
+  let found = false;
+
+  while (queue.length > 0) {
+    const [r,c] = queue.shift();
+    exploredOrder.push([r,c]);
+    if (`${r},${c}` === endKey) { found = true; break; }
+    for (const [dr,dc] of [[-1,0],[1,0],[0,-1],[0,1]]) {
+      const nr=r+dr, nc=c+dc, key=`${nr},${nc}`;
+      if (nr>=0&&nr<rows&&nc>=0&&nc<cols&&grid[nr][nc]===T_PASSAGE&&!visited.has(key)) {
+        visited.set(key,`${r},${c}`);
+        queue.push([nr,nc]);
+      }
+    }
+  }
+
+  const path = new Set();
+  if (found) { let k=endKey; while(k){path.add(k);k=visited.get(k);} }
+
+  const explored = new Set();
+  let i = 0;
+  function stepSolve() {
+    for (let b = 0; b < 4 && i < exploredOrder.length; b++, i++) {
+      explored.add(`${exploredOrder[i][0]},${exploredOrder[i][1]}`);
+    }
+    cursorCell = exploredOrder[i - 1] || null;
+    drawSolve(explored, path, i >= exploredOrder.length);
+    if (i < exploredOrder.length) animFrame = requestAnimationFrame(stepSolve);
+    else { phase = 'done'; cursorCell = null; statusEl.textContent = found ? 'Solved' : 'No path'; }
+  }
+  animFrame = requestAnimationFrame(stepSolve);
+}
+
+function drawBlockCell(r, c, r1, c1, r2, c2) {
+  ctx.fillStyle = isOuterWall(r,c,r1,c1,r2,c2) ? C_WALL : C_BG;
+  ctx.fillRect(c*CELL, r*CELL, CELL, CELL);
+}
+
+function drawBlockLabel(r1, c1, r2, c2, label) {
+  const cx = ((c1+c2+1)/2) * CELL;
+  const cy = ((r1+r2+1)/2) * CELL;
+  ctx.fillStyle = '#000';
+  ctx.font = `bold ${CELL*0.9}px Space Mono, monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, cx, cy);
+}
+
+function drawMarkers() {
+  if (!startCell||!endCell) return;
+  const [sr,sc] = startCell, [er,ec] = endCell;
+  ctx.fillStyle = C_START;
+  ctx.fillRect(sc*CELL, sr*CELL, CELL, CELL);
+  ctx.fillStyle = C_END;
+  ctx.fillRect(ec*CELL, er*CELL, CELL, CELL);
+}
+
+function drawCursor() {
+  if (!cursorCell) return;
+  const [cr, cc] = cursorCell;
+  ctx.fillStyle = C_CURSOR;
+  ctx.fillRect(cc*CELL, cr*CELL, CELL, CELL);
+}
+
+function drawBase() {
+  ctx.fillStyle = C_BG;
+  ctx.fillRect(0, 0, W, H);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const v = grid[r][c];
+      if (v === T_WALL) {
+        ctx.fillStyle = C_WALL;
+        ctx.fillRect(c*CELL, r*CELL, CELL, CELL);
+      } else if (v === T_FRONTIER) {
+        ctx.fillStyle = C_FRONTIER;
+        ctx.fillRect(c*CELL, r*CELL, CELL, CELL);
+      } else if (v === T_BLOCK) {
+        if (inBlock(r,c)) drawBlockCell(r,c,blkR1,blkC1,blkR2,blkC2);
+        else if (inBtn1(r,c)) drawBlockCell(r,c,btn1R1,btn1C1,btn1R2,btn1C2);
+        else if (inBtn2(r,c)) drawBlockCell(r,c,btn2R1,btn2C1,btn2R2,btn2C2);
+      } else if (v === T_NAME_PASSAGE) {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(c*CELL, r*CELL, CELL, CELL);
+      }
+    }
+  }
+}
+
+function drawFull() {
+  drawBase();
+  drawMarkers();
+  drawBlockLabel(btn1R1,btn1C1,btn1R2,btn1C2,'NEW');
+  drawBlockLabel(btn2R1,btn2C1,btn2R2,btn2C2,'SOLVE');
+}
+
+function drawSolve(explored, path, done) {
+  drawBase();
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (grid[r][c] !== T_PASSAGE) continue;
+      const key = `${r},${c}`;
+      if (done && path.has(key)) {
+        ctx.fillStyle = C_PATH;
+        ctx.fillRect(c*CELL, r*CELL, CELL, CELL);
+      } else if (explored.has(key)) {
+        ctx.fillStyle = heatmapColor(r,c);
+        ctx.fillRect(c*CELL, r*CELL, CELL, CELL);
+      }
+    }
+  }
+  drawMarkers();
+  if (!done && cursorCell) {
+    const [cr, cc] = cursorCell;
+    ctx.fillStyle = '#c0392b';
+    ctx.fillRect(cc*CELL, cr*CELL, CELL, CELL);
+  }
+  drawBlockLabel(btn1R1,btn1C1,btn1R2,btn1C2,'NEW');
+  drawBlockLabel(btn2R1,btn2C1,btn2R2,btn2C2, done ? 'AGAIN' : 'SOLVE');
+  if (!done) drawCursor(); // draw again on top of labels just in case
+}
+
+canvas.addEventListener('click', e => {
+  const c = Math.floor(e.clientX / CELL);
+  const r = Math.floor(e.clientY / CELL);
+  if (inBtn1(r,c)) { cancelAnimationFrame(animFrame); resize(); }
+  else if (inBtn2(r,c)) {
+    if (phase === 'idle') solve();
+    else if (phase === 'done') { cancelAnimationFrame(animFrame); resize(); }
+  }
+});
+
+window.addEventListener('resize', () => { cancelAnimationFrame(animFrame); resize(); });
+resize();
+</script>
+</body>
+</html>
